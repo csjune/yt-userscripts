@@ -14,7 +14,26 @@ function continuationFor(type, sourceKind) {
   return Buffer.from(`\x0a(${inner}`, "latin1").toString("base64url");
 }
 
-function makeButton({ label = "", ariaLabel, visible = true, continuation, onTap, parentData, classes = [], role, clicks = [] } = {}) {
+function suggestedPromptData(token) {
+  return {
+    suggestedPromptType: "SUGGESTED_PROMPT_TYPE_CARD",
+    rendererContext: {
+      commandContext: {
+        onTap: {
+          innertubeCommand: {
+            commandExecutorCommand: {
+              commands: [
+                { formDataDecoratorCommand: { command: { continuationCommand: { token } } } },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+function makeButton({ label = "", ariaLabel, visible = true, continuation, data, onTap, parentData, classes = [], role, clicks = [] } = {}) {
   const el = {
     textContent: label,
     classList: { contains: name => classes.includes(name) },
@@ -23,7 +42,7 @@ function makeButton({ label = "", ariaLabel, visible = true, continuation, onTap
     closest: selector => selector === "button-view-model.you-chat-entrypoint-button" && classes.includes("you-chat-entrypoint-button") ? el : null,
     click() { clicks.push(this); },
     parentElement: parentData ? { data: parentData, parentElement: null } : null,
-    data: continuation ? { continuation } : onTap ? { onTap } : undefined,
+    data: data ?? (continuation ? { continuation } : onTap ? { onTap } : undefined),
   };
   return el;
 }
@@ -45,14 +64,26 @@ function fixture({ url = `/watch?v=${A}`, videoId = A, readableData = true, acti
   const panelEl = {
     querySelectorAll(selector) {
       if (!panelPresent) return [];
-      if (selector === "you-chat-item-view-model button") return panelChips;
-      if (selector === "button, [role='button']") return [...panelChips, ...panelOtherControls];
-      return [];
+      const parts = selector.split(",").map(s => s.trim());
+      if (parts.includes("button") || parts.includes("[role='button']")) {
+        return [...panelChips, ...panelOtherControls];
+      }
+      return panelChips.filter(chip => {
+        const expected = chip._kind === "suggested-prompt"
+          ? "yt-suggested-prompt-view-model button"
+          : "you-chat-item-view-model button";
+        return parts.includes(expected);
+      });
     },
     querySelector(selector) {
       if (!panelPresent) return null;
-      if (selector === "you-chat-chips-data button") return panelChips[0] || null;
-      return null;
+      const parts = selector.split(",").map(s => s.trim());
+      return panelChips.find(chip => {
+        const expected = chip._kind === "suggested-prompt"
+          ? "yt-suggested-prompt-view-model button"
+          : "you-chat-chips-data button";
+        return parts.includes(expected);
+      }) || null;
     },
   };
 
@@ -161,12 +192,17 @@ function fixture({ url = `/watch?v=${A}`, videoId = A, readableData = true, acti
 
   function setChips(specs) {
     panelPresent = true;
-    panelChips = specs.map(spec => makeButton({
-      label: spec.label,
-      visible: spec.visible ?? true,
-      continuation: spec.continuation,
-      clicks: chipClicks,
-    }));
+    panelChips = specs.map(spec => {
+      const btn = makeButton({
+        label: spec.label,
+        visible: spec.visible ?? true,
+        continuation: spec.continuation,
+        data: spec.data,
+        clicks: chipClicks,
+      });
+      btn._kind = spec.kind || "you-chat-item";
+      return btn;
+    });
   }
 
   function setOtherControls(specs) {
@@ -372,4 +408,72 @@ test("isolated world skips position fallback for supported UI languages and uses
     assert.equal(f.chipClicks.length, 1);
     assert.equal(f.chipClicks[0].textContent, "Riassumi il video");
   }
+});
+
+test("supports 2026-12 yt-suggested-prompt-view-model tokens and rejects non-summarize prompts even if mislabeled", async () => {
+  const f = fixture({ readableData: true, lang: "it-IT" });
+  await f.flush();
+  assert.equal(f.askClicks.length, 1);
+
+  f.setChips([
+    {
+      kind: "suggested-prompt",
+      label: "Summarize the video",
+      data: suggestedPromptData(continuationFor(25, 1)),
+    },
+    {
+      kind: "suggested-prompt",
+      label: "Summarize the video",
+      data: suggestedPromptData(continuationFor(3, 1)),
+    },
+    {
+      kind: "suggested-prompt",
+      label: "Summarize the video",
+      data: suggestedPromptData(continuationFor(1, 6)),
+    },
+  ]);
+  await f.flush();
+  assert.equal(f.chipClicks.length, 0);
+
+  f.setChips([
+    {
+      kind: "suggested-prompt",
+      label: "Cos'è successo?",
+      data: suggestedPromptData(continuationFor(25, 1)),
+    },
+    {
+      kind: "suggested-prompt",
+      label: "Riassumi il video",
+      data: suggestedPromptData(continuationFor(1, 1)),
+    },
+  ]);
+  await f.flush();
+  assert.equal(f.chipClicks.length, 1);
+  assert.equal(f.chipClicks[0].textContent, "Riassumi il video");
+});
+
+test("isolated world handles yt-suggested-prompt-view-model without legacy you-chat-chips-data", async () => {
+  const ko = fixture({ readableData: false, lang: "ko-KR" });
+  await ko.flush();
+  ko.setChips([{ kind: "suggested-prompt", label: "관련 콘텐츠를 추천해 줘" }]);
+  await ko.flush();
+  assert.equal(ko.chipClicks.length, 0);
+
+  ko.setChips([
+    { kind: "suggested-prompt", label: "관련 콘텐츠를 추천해 줘" },
+    { kind: "suggested-prompt", label: "동영상을 요약해 줘" },
+  ]);
+  await ko.flush();
+  assert.equal(ko.chipClicks.length, 1);
+  assert.equal(ko.chipClicks[0].textContent, "동영상을 요약해 줘");
+
+  const it = fixture({ readableData: false, lang: "it-IT" });
+  await it.flush();
+  it.setChips([
+    { kind: "suggested-prompt", label: "Riassumi il video" },
+    { kind: "suggested-prompt", label: "Contenuti correlati" },
+  ]);
+  await it.flush();
+  assert.equal(it.chipClicks.length, 1);
+  assert.equal(it.chipClicks[0].textContent, "Riassumi il video");
 });

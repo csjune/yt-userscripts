@@ -10,7 +10,7 @@
 // @name:pt-BR        Resumo automático do YouTube (multilíngue)
 // @name:ru           Автоматическое краткое содержание YouTube (многоязычное)
 // @namespace         https://github.com/csjune
-// @version           1.0.4
+// @version           1.0.5
 // @description       Opens YouTube's Ask panel and requests a summary when the Ask button is available.
 // @description:ko    질문하기(Ask) 버튼이 있는 영상에서 YouTube Ask 패널을 열고 요약을 요청합니다.
 // @description:ja    Ask ボタンがある動画で YouTube の Ask パネルを開き、要約をリクエストします。
@@ -35,7 +35,7 @@
 
 // On YouTube watch pages, open the Ask panel and click its Summarize chip.
 //
-// DOM as of 2026-10:
+// DOM as of 2026-12:
 // - Ask button: a button-view-model.you-chat-entrypoint-button inside ytd-watch-metadata
 //   #flexible-item-buttons, whose data.onTap.innertubeCommand.showEngagementPanelEndpoint
 //   .panelIdentifier is "PAyouchat". The collapsed description has another entry point
@@ -43,14 +43,18 @@
 //   In narrow windows the actions-row button is removed and shows up in the "More actions"
 //   menu as a ytd-menu-service-item-renderer whose data.serviceEndpoint opens the panel.
 // - Panel: ytd-engagement-panel-section-list-renderer[target-id="PAyouchat"]
-// - Chip: a button inside you-chat-chips-data. Its wrapper's data.continuation
-//   tells the chip kind apart (see isSummarizeChipData).
+// - Chip: a button inside yt-suggested-prompt-view-model (older layouts used
+//   you-chat-chips-data / you-chat-item-view-model). Its continuation token inside
+//   rendererContext (or legacy wrapper data.continuation) tells the chip kind apart
+//   (see isSummarizeChipData).
 // These do not depend on the UI language. Page data (`data` properties) is invisible
 // when the manager runs us in an isolated world (some Chrome managers do), so each step
 // falls back to DOM-only checks: the entry point class, then chip labels and order.
 
 const ASK_PANEL_ID = "PAyouchat";
 const ASK_ENTRYPOINT = "button-view-model.you-chat-entrypoint-button";
+const CHIP_BUTTON_SELECTOR = "yt-suggested-prompt-view-model button, you-chat-item-view-model button";
+const FIRST_CHIP_SELECTOR = "yt-suggested-prompt-view-model button, you-chat-chips-data button";
 // Fallback Summarize chip labels: the "summarize" verb and "video" from each UI
 // language's chip (2026-10), loose enough to survive small wording changes. Noun forms
 // (resumen, résumé, resumo) are left out since generated questions use them too.
@@ -246,9 +250,28 @@ function decodeBase64Url(text) {
 // So Summarize is the one with type 1 and source 1, whatever the label says.
 const SUMMARIZE_CHIP_MARKER = /\*[\s\S]\x08[\x80-\xff]*[\x00-\x7f]\x10\x01\x28\x01/;
 
-function isSummarizeChipData(chip) {
+function continuationOf(data) {
+  if (!data || typeof data !== "object") return null;
+  if (typeof data.continuation === "string") return data.continuation;
+  const tap = data.rendererContext?.commandContext?.onTap?.innertubeCommand;
+  if (!tap || typeof tap !== "object") return null;
+  if (typeof tap.continuationCommand?.token === "string") return tap.continuationCommand.token;
+  const commands = tap.commandExecutorCommand?.commands;
+  if (!Array.isArray(commands)) return null;
+  for (const cmd of commands) {
+    const token =
+      cmd?.formDataDecoratorCommand?.command?.continuationCommand?.token ??
+      cmd?.continuationCommand?.token;
+    if (typeof token === "string") return token;
+  }
+  return null;
+}
+
+function isSummarizeChipData(data) {
+  const token = continuationOf(data);
+  if (!token) return false;
   try {
-    const outer = decodeBase64Url(chip.continuation);
+    const outer = decodeBase64Url(token);
     const inner = outer.match(/[\w-]{40,}(?:%3D)*/);
     return !!inner && SUMMARIZE_CHIP_MARKER.test(decodeBase64Url(inner[0]));
   } catch {
@@ -266,16 +289,17 @@ function findSummarizeChip(staleChips) {
   if (!panel) return null;
   const fresh = (el) => !staleChips.has(el) && isVisible(el);
 
-  const chips = [...panel.querySelectorAll("you-chat-item-view-model button")].filter(fresh);
+  const chips = [...panel.querySelectorAll(CHIP_BUTTON_SELECTOR)].filter(fresh);
   const chipData = chips.map((el) => closestData(el, panel));
   const byData = summarizeChipByData(chips, chipData);
   if (byData) return byData;
   // Skip buttons whose continuation data already proved they are not Summarize.
-  const rejected = new Set(chips.filter((el, i) => typeof chipData[i]?.continuation === "string"));
+  const chipTokens = chipData.map(continuationOf);
+  const rejected = new Set(chips.filter((el, i) => Boolean(chipTokens[i])));
   const canUseLabel = (el) => {
     if (!fresh(el) || rejected.has(el)) return false;
     const data = closestData(el, panel);
-    return !(typeof data?.continuation === "string" && !isSummarizeChipData(data));
+    return !(continuationOf(data) && !isSummarizeChipData(data));
   };
   return (
     summarizeChipByLabel(panel, canUseLabel) ||
@@ -288,10 +312,7 @@ function findSummarizeChip(staleChips) {
 }
 
 function summarizeChipByData(chips, chipData) {
-  return chips.find((el, i) => {
-    const data = chipData[i];
-    return typeof data?.continuation === "string" && isSummarizeChipData(data);
-  }) || null;
+  return chips.find((el, i) => isSummarizeChipData(chipData[i])) || null;
 }
 
 function summarizeChipByLabel(panel, fresh) {
@@ -309,7 +330,7 @@ function summarizeChipByLabel(panel, fresh) {
 // Without page data, pick by position: Summarize has always been the first chip.
 // Only the first one, never the next chip when the first is stale or hidden.
 function summarizeChipByPosition(panel, fresh) {
-  const first = panel.querySelector("you-chat-chips-data button");
+  const first = panel.querySelector(FIRST_CHIP_SELECTOR);
   return first && fresh(first) ? first : null;
 }
 

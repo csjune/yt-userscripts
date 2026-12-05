@@ -322,3 +322,37 @@ test("leaves chat open when user reopens via keyboard Enter on a focused reopen 
   assert.equal(f.closeClicks.length, 1);
   assert.equal(f.chatCollapsed, false);
 });
+
+test("allows yt-player-quick-action-buttons chat toggle inside #movie_player while still ignoring other player clicks", async () => {
+  const f = fixture();
+  f.setChat({ present: true, collapsed: false, closeReady: true });
+  await f.settle();
+  assert.equal(f.closeClicks.length, 1);
+  assert.equal(f.chatCollapsed, true);
+
+  await f.advance(100);
+  f.emitInput("click", new f.FakeElement({ selectors: ["#movie_player", "yt-player-quick-action-buttons", "button"] }));
+  f.setChat({ collapsed: false });
+  await f.advance(1500);
+  assert.equal(f.closeClicks.length, 1);
+  assert.equal(f.chatCollapsed, false);
+
+  for (const selectors of [
+    ["#movie_player", "button"],
+    ["#movie_player", "yt-player-quick-action-buttons"],
+  ]) {
+    const f2 = fixture();
+    f2.setChat({ present: false });
+    await f2.settle();
+
+    await f2.advance(50);
+    f2.emitInput("click", new f2.FakeElement({ selectors }));
+
+    await f2.advance(50);
+    f2.setChat({ present: true, collapsed: false, closeReady: true });
+
+    await f2.advance(250);
+    assert.equal(f2.closeClicks.length, 1);
+    assert.equal(f2.chatCollapsed, true);
+  }
+});
