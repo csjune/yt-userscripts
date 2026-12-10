@@ -2,7 +2,7 @@
 
 [All scripts](../README.md)
 
-Redirects YouTube Shorts (`/shorts/<ID>`) pages into the standard `/watch?v=<ID>` desktop player via SPA `yt-navigate`, avoiding server-side `303` redirects back to `/shorts/`.
+Opens YouTube Shorts (`/shorts/<ID>`) in the standard `/watch?v=<ID>` player on `www.youtube.com`, preserving timestamps and playlists without breaking the Back button.
 
 [Install from Greasy Fork](https://greasyfork.org/scripts/610137-youtube-shorts-to-watch) · [Browser setup](../README.md#installation)
 
