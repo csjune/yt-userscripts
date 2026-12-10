@@ -4,6 +4,6 @@
 
 Redirects YouTube Shorts (`/shorts/<ID>`) pages into the standard `/watch?v=<ID>` desktop player via SPA `yt-navigate`, avoiding server-side `303` redirects back to `/shorts/`.
 
-[Install (Raw)](https://raw.githubusercontent.com/csjune/yt-userscripts/main/shorts-to-watch/yt-shorts-to-watch.user.js) · [Browser setup](../README.md#installation)
+[Install from Greasy Fork](https://greasyfork.org/scripts/610137-youtube-shorts-to-watch) · [Browser setup](../README.md#installation)
 
 [MIT](../LICENSE)
