@@ -10,7 +10,7 @@
 // @name:pt-BR        Parar a reprodução automática do YouTube
 // @name:ru           Остановка автовоспроизведения YouTube
 // @namespace         https://github.com/csjune
-// @version           1.0.3
+// @version           1.0.4
 // @description       Prevents automatic playback when opening videos, live streams, or Shorts. Play them yourself when ready.
 // @description:ko    동영상, 라이브, 쇼츠를 열 때 자동 재생을 막습니다. 직접 재생하면 그대로 재생됩니다.
 // @description:ja    動画、ライブ配信、ショートを開いたときの自動再生を停止します。手動で再生できます。
@@ -44,10 +44,12 @@
   const shortsConfigs = new WeakSet();
   const shortsPlayers = new WeakSet();
   const watchPlayers = new WeakMap();
+  const watchPlayMethods = new WeakMap();
   const shortsControllers = new WeakSet();
   const playerFactories = new WeakSet();
   let visitKey = null;
   let started = false;
+  let userInteracted = false;
   let shortsId = null;
   let shortsStarted = false;
   let shortsLoadDepth = 0;
@@ -73,6 +75,7 @@
     if (key !== visitKey) {
       visitKey = key;
       started = false;
+      userInteracted = false;
     }
     return id;
   }
@@ -173,6 +176,7 @@
       } else if (key === "EXPERIMENT_FLAGS") {
         // Keep the cued bootstrap player idle when the watch page adopts it.
         value.main_app_preserve_cued_bootstrap_player = true;
+        value.PlayerWeb__main_app_preserve_cued_bootstrap_player = true;
         value.web_fix_bootstrap_player_play_unstarted = true;
       }
     } catch {
@@ -270,34 +274,67 @@
   }
 
   function attachWatchPlayer() {
-    const mp = document.querySelector("#movie_player");
-    if (!mp || typeof mp.loadVideoById !== "function") return;
-    const original = mp.loadVideoById;
-    if (watchPlayers.get(mp) === original) return;
-    const wrapped = function(...args) {
-      const videoOrConfig = args[0];
-      const targetId = typeof videoOrConfig === "string"
-        ? videoOrConfig
-        : videoOrConfig?.videoId;
-      const id = updateVisit();
-      if (
-        !isShortsPage() &&
-        !started &&
-        id &&
-        targetId === id &&
-        mp.getVideoData?.()?.video_id === id &&
-        mp.getPlayerState?.() === 5
-      ) {
-        return;
+    const mp = document.querySelector("#movie_player") || window.ytplayer?.bootstrapPlayerContainer?.firstElementChild;
+    if (!mp) return;
+    if (typeof mp.loadVideoById === "function") {
+      const original = mp.loadVideoById;
+      if (watchPlayers.get(mp) !== original) {
+        const wrapped = function(...args) {
+          const videoOrConfig = args[0];
+          const targetId = typeof videoOrConfig === "string"
+            ? videoOrConfig
+            : videoOrConfig?.videoId;
+          const id = updateVisit();
+          if (
+            !isShortsPage() &&
+            !started &&
+            id &&
+            targetId === id &&
+            mp.getVideoData?.()?.video_id === id &&
+            mp.getPlayerState?.() === 5
+          ) {
+            return;
+          }
+          return Reflect.apply(original, this, args);
+        };
+        try {
+          mp.loadVideoById = wrapped;
+          watchPlayers.set(mp, mp.loadVideoById === wrapped ? wrapped : original);
+        } catch {
+          // Keep watch playback working if another extension locks loadVideoById.
+          watchPlayers.set(mp, original);
+        }
       }
-      return Reflect.apply(original, this, args);
-    };
-    try {
-      mp.loadVideoById = wrapped;
-      watchPlayers.set(mp, mp.loadVideoById === wrapped ? wrapped : original);
-    } catch {
-      // Keep watch playback working if another extension locks loadVideoById.
-      watchPlayers.set(mp, original);
+    }
+    if (typeof mp.playVideo === "function") {
+      const originalPlay = mp.playVideo;
+      if (watchPlayMethods.get(mp) !== originalPlay) {
+        const wrappedPlay = function(...args) {
+          const id = updateVisit();
+          const state = mp.getPlayerState?.();
+          const playerId = mp.getVideoData?.()?.video_id;
+          // Block automatic playVideo() during bootstrap adoption (e.g. background tabs in
+          // unstarted state -1 or renamed preserve-cued flags) until the user interacts.
+          if (
+            !isShortsPage() &&
+            !started &&
+            id &&
+            (!playerId || playerId === id) &&
+            (state === 5 || state === -1) &&
+            (document.hidden || !userInteracted)
+          ) {
+            return;
+          }
+          return Reflect.apply(originalPlay, this, args);
+        };
+        try {
+          mp.playVideo = wrappedPlay;
+          watchPlayMethods.set(mp, mp.playVideo === wrappedPlay ? wrappedPlay : originalPlay);
+        } catch {
+          // Keep watch playback working if another extension locks playVideo.
+          watchPlayMethods.set(mp, originalPlay);
+        }
+      }
     }
   }
 
@@ -363,6 +400,22 @@
     });
   }
 
+  function onUserInput(event) {
+    if (!event.isTrusted) return;
+    if (
+      event.type === "keydown" &&
+      (event.altKey || event.ctrlKey || event.metaKey ||
+        event.key === "Tab" || event.key === "Shift" || event.key === "Control" ||
+        event.key === "Alt" || event.key === "Meta")
+    ) {
+      return;
+    }
+    updateVisit();
+    userInteracted = true;
+  }
+  for (const type of ["pointerdown", "mousedown", "touchstart", "click", "keydown"]) {
+    document.addEventListener(type, onUserInput, true);
+  }
   // Once playback starts, leave that visit alone, including ads and recovery.
   document.addEventListener("play", event => {
     const id = updateVisit();

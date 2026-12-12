@@ -14,7 +14,8 @@ function response(id = A, extra = {}) {
 }
 const start = value => value.playerConfig.playbackStartConfig.startPaused;
 
-function fixture({ url = `/watch?v=${A}`, initial, data, frozenConfig = false, noResponse = false, playerConstructor, beforeRun } = {}) {
+function fixture({ url = `/watch?v=${A}`, initial, data, frozenConfig = false, noResponse = false, hidden = false, playerConstructor, beforeRun } = {}) {
+  let currentHidden = hidden;
   const handlers = new Map();
   function addEventListener(type, handler, capture) {
     if (!handlers.has(type)) handlers.set(type, []);
@@ -43,6 +44,7 @@ function fixture({ url = `/watch?v=${A}`, initial, data, frozenConfig = false, n
       define(name, constructor) { elements.set(name, constructor); return "defined"; },
     },
     document: {
+      get hidden() { return currentHidden; },
       body: {}, documentElement: {},
       addEventListener,
       querySelector: selector => selector === "ytd-shorts" ? shortsElement : selector === "#movie_player" ? watchPlayerElement : null,
@@ -121,18 +123,24 @@ function fixture({ url = `/watch?v=${A}`, initial, data, frozenConfig = false, n
     mutationCallback();
     return { element: playerElement, controller, api, loads, moved, mutate: () => mutationCallback() };
   }
-  function mountWatchPlayer({ id = A, state = 5, locked = false, attach = "mutate" } = {}) {
+  function mountWatchPlayer({ id = A, state = 5, locked = false, playLocked = false, bootstrapOnly = false, attach = "mutate" } = {}) {
     let currentState = state;
     let currentId = id;
     const calls = [];
+    const playCalls = [];
     function loadVideoById(...args) {
       calls.push({ args, receiver: this });
       currentState = 1;
       return "loaded";
     }
+    function playVideo(...args) {
+      playCalls.push({ args, receiver: this });
+      currentState = 1;
+      return "played";
+    }
     const element = {
       getPlayerState: () => currentState,
-      getVideoData: () => ({ video_id: currentId }),
+      getVideoData: () => (currentId === null ? {} : { video_id: currentId }),
     };
     if (locked) {
       Object.defineProperty(element, "loadVideoById", {
@@ -144,18 +152,37 @@ function fixture({ url = `/watch?v=${A}`, initial, data, frozenConfig = false, n
     } else {
       element.loadVideoById = loadVideoById;
     }
-    watchPlayerElement = element;
+    if (playLocked) {
+      Object.defineProperty(element, "playVideo", {
+        value: playVideo,
+        writable: false,
+        configurable: false,
+        enumerable: true,
+      });
+    } else {
+      element.playVideo = playVideo;
+    }
+    if (bootstrapOnly) {
+      watchPlayerElement = null;
+      ctx.ytplayer = { bootstrapPlayerContainer: { firstElementChild: element } };
+    } else {
+      watchPlayerElement = element;
+    }
     if (attach === "mutate") mutationCallback();
     else if (attach === "domcontentloaded") emit("DOMContentLoaded");
     return {
       element,
       calls,
+      playCalls,
       setState(next) { currentState = next; },
       setVideoId(next) { currentId = next; },
       mutate: () => mutationCallback(),
     };
   }
-  return { ctx, config, emit, navigate, play, handlers, Media, originalPlay, originalPause, mediaCalls, mountShorts, mountWatchPlayer };
+  return {
+    ctx, config, emit, navigate, play, handlers, Media, originalPlay, originalPause, mediaCalls, mountShorts, mountWatchPlayer,
+    setHidden(next) { currentHidden = next; },
+  };
 }
 
 test("initial response selects cue before a player requests playback", () => {
@@ -177,6 +204,7 @@ test("also prepares data and configuration that already exist", () => {
   assert.equal(start(initial), true);
   assert.equal(new URLSearchParams(data.WEB_PLAYER_CONTEXT_CONFIGS[WATCH].serializedClientExperimentFlags).get("45872076"), "true");
   assert.equal(data.EXPERIMENT_FLAGS.main_app_preserve_cued_bootstrap_player, true);
+  assert.equal(data.EXPERIMENT_FLAGS.PlayerWeb__main_app_preserve_cued_bootstrap_player, true);
 });
 
 test("patches bootstrap configuration before set consumes it and preserves its contract", () => {
@@ -194,12 +222,14 @@ test("patches bootstrap configuration before set consumes it and preserves its c
   assert.equal(flags.get("caption"), "a+b");
   assert.equal(inline.serializedClientExperimentFlags, "99=false");
   assert.equal(values.EXPERIMENT_FLAGS.main_app_preserve_cued_bootstrap_player, true);
+  assert.equal(values.EXPERIMENT_FLAGS.PlayerWeb__main_app_preserve_cued_bootstrap_player, true);
   assert.equal(values.EXPERIMENT_FLAGS.web_fix_bootstrap_player_play_unstarted, true);
   assert.equal(values.EXPERIMENT_FLAGS.untouched, false);
   assert.equal(f.ctx.ytcfg.calls, 1);
   const replacement = {};
   f.ctx.ytcfg.set("EXPERIMENT_FLAGS", replacement);
   assert.equal(replacement.main_app_preserve_cued_bootstrap_player, true);
+  assert.equal(replacement.PlayerWeb__main_app_preserve_cued_bootstrap_player, true);
 });
 
 test("does not call ytcfg.get before its global assignment finishes", () => {
@@ -871,4 +901,97 @@ test("empty getVideoData object on #movie_player does not release next watch vis
   videoData = { video_id: B };
   f.emit("play", target);
   assert.equal(start(f.ctx.ytInitialPlayerResponse), false);
+});
+
+test("blocks bootstrap playVideo on background tabs and before user interaction for unstarted (-1) and cued (5) states", () => {
+  for (const state of [-1, 5]) {
+    const bg = fixture({ url: `/watch?v=${A}`, hidden: true });
+    const mp = bg.mountWatchPlayer({ id: A, state, bootstrapOnly: true });
+    assert.equal(mp.element.playVideo(), undefined);
+    assert.equal(mp.playCalls.length, 0);
+    assert.equal(mp.element.getPlayerState(), state);
+
+    // Switching the tab to visible still blocks automatic playVideo before any in-page user input.
+    bg.setHidden(false);
+    assert.equal(mp.element.playVideo(), undefined);
+    assert.equal(mp.playCalls.length, 0);
+
+    // Even with empty videoData during bootstrap, automatic playVideo is blocked.
+    mp.setVideoId(null);
+    assert.equal(mp.element.playVideo(), undefined);
+    assert.equal(mp.playCalls.length, 0);
+  }
+});
+
+test("allows watch playVideo after trusted click or playback key, while ignoring untrusted events and tab-switch shortcuts", () => {
+  const f = fixture({ url: `/watch?v=${A}`, hidden: false });
+  const mp = f.mountWatchPlayer({ id: A, state: -1 });
+
+  // Untrusted events and Ctrl+Tab / Tab / modifier-only keydowns do not unlock playVideo.
+  f.emit("click", {}, { isTrusted: false });
+  f.emit("keydown", {}, { isTrusted: true, key: "Tab", ctrlKey: true });
+  f.emit("keydown", {}, { isTrusted: true, key: "Control", ctrlKey: true });
+  f.emit("keydown", {}, { isTrusted: true, key: "Tab" });
+  assert.equal(mp.element.playVideo(), undefined);
+  assert.equal(mp.playCalls.length, 0);
+
+  // Trusted K keypress unlocks playVideo immediately.
+  f.emit("keydown", {}, { isTrusted: true, key: "k" });
+  assert.equal(mp.element.playVideo(), "played");
+  assert.equal(mp.playCalls.length, 1);
+
+  // Even after interaction, a hidden tab still blocks unstarted/cued playVideo if not yet started.
+  const hiddenCase = fixture({ url: `/watch?v=${A}`, hidden: true });
+  const hmp = hiddenCase.mountWatchPlayer({ id: A, state: 5 });
+  hiddenCase.emit("click", {}, { isTrusted: true });
+  assert.equal(hmp.element.playVideo(), undefined);
+  assert.equal(hmp.playCalls.length, 0);
+});
+
+test("resets userInteracted on navigation and allows playVideo when paused, mismatched, or on Shorts", () => {
+  const f = fixture({ url: `/watch?v=${A}` });
+  const mp = f.mountWatchPlayer({ id: A, state: 5 });
+  f.emit("pointerdown", {}, { isTrusted: true });
+  assert.equal(mp.element.playVideo(), "played");
+  assert.equal(mp.playCalls.length, 1);
+
+  // Navigating to a new video resets userInteracted and blocks automatic playVideo again.
+  f.navigate(`/watch?v=${B}`);
+  mp.setVideoId(B);
+  mp.setState(-1);
+  assert.equal(mp.element.playVideo(), undefined);
+  assert.equal(mp.playCalls.length, 1);
+
+  // State 2 (paused) and mismatched video id are allowed through.
+  mp.setState(2);
+  assert.equal(mp.element.playVideo(), "played");
+  assert.equal(mp.playCalls.length, 2);
+
+  mp.setState(5);
+  mp.setVideoId(A);
+  assert.equal(mp.element.playVideo(), "played");
+  assert.equal(mp.playCalls.length, 3);
+
+  // Shorts watch player method is untouched.
+  const shorts = fixture({ url: `/shorts/${A}` });
+  const smp = shorts.mountWatchPlayer({ id: A, state: -1 });
+  assert.equal(smp.element.playVideo(), "played");
+  assert.equal(smp.playCalls.length, 1);
+});
+
+test("handles locked playVideo without throwing and avoids stacking playVideo wrappers", () => {
+  const locked = fixture({ url: `/watch?v=${A}` });
+  const lmp = locked.mountWatchPlayer({ id: A, state: -1, playLocked: true });
+  assert.doesNotThrow(() => {
+    lmp.mutate();
+    locked.emit("DOMContentLoaded");
+  });
+  assert.equal(lmp.element.playVideo(), "played");
+
+  const f = fixture({ url: `/watch?v=${A}` });
+  const mp = f.mountWatchPlayer({ id: A, state: -1 });
+  const wrapped = mp.element.playVideo;
+  mp.mutate();
+  f.emit("DOMContentLoaded");
+  assert.equal(mp.element.playVideo, wrapped);
 });
