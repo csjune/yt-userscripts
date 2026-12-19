@@ -167,6 +167,7 @@ function fixture({ url = `/watch?v=${A}`, videoId = A } = {}) {
     observers,
     timers,
     get chatCollapsed() { return chatCollapsed; },
+    setWatchId(id) { currentWatchId = id; },
     setChat({ present = chatPresent, collapsed = chatCollapsed, closeReady = iframeCloseReady, hideReady = hideButtonReady } = {}) {
       const changed = present !== chatPresent || collapsed !== chatCollapsed;
       chatPresent = present;
@@ -355,4 +356,39 @@ test("allows yt-player-quick-action-buttons chat toggle inside #movie_player whi
     assert.equal(f2.closeClicks.length, 1);
     assert.equal(f2.chatCollapsed, true);
   }
+});
+
+test("retries a timed-out watch page on tab return or a late navigation finish", async () => {
+  for (const hidden of [false, true]) {
+    const f = fixture({ videoId: null });
+    f.ctx.document.hidden = hidden;
+    await f.advance(31_000);
+    assert.equal(f.observers.size, 0);
+    f.setChat({ present: true, collapsed: false, closeReady: true });
+    if (hidden) {
+      f.ctx.document.hidden = false;
+      f.emitInput("visibilitychange");
+      f.setWatchId(A);
+    } else {
+      f.navigate(`/watch?v=${A}`);
+    }
+    await f.settle();
+    assert.equal(f.closeClicks.length, 1);
+    f.navigate(`/watch?v=${A}`);
+    await f.settle();
+    assert.equal(f.observers.size, 1);
+  }
+});
+
+test("the watch action menu does not mark a subsequent automatic chat reopen as intentional", async () => {
+  const f = fixture();
+  f.setChat({ present: true, collapsed: false, closeReady: true });
+  await f.settle();
+  await f.advance(1100);
+  f.emitInput("click", new f.FakeElement({ selectors: ["ytd-watch-metadata #actions", "button"] }));
+  await f.advance(300);
+  f.setChat({ collapsed: false });
+  await f.advance(250);
+  assert.equal(f.closeClicks.length, 2);
+  assert.equal(f.chatCollapsed, true);
 });

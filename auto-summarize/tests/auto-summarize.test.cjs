@@ -246,6 +246,10 @@ function fixture({ url = `/watch?v=${A}`, videoId = A, readableData = true, acti
     setAskAvailable,
     setChips,
     setOtherControls,
+    setHidden(v) {
+      ctx.document.hidden = v;
+      for (const fn of listeners.get("visibilitychange") || []) fn();
+    },
     setActionsVisible(v) { actionsVisible = v; },
     setPanelPresent(v) { panelPresent = v; },
     flush,
@@ -476,4 +480,33 @@ test("isolated world handles yt-suggested-prompt-view-model without legacy you-c
   await it.flush();
   assert.equal(it.chipClicks.length, 1);
   assert.equal(it.chipClicks[0].textContent, "Riassumi il video");
+});
+
+test("retries timed-out actions on tab return or a late navigation finish, without opening Ask twice", async () => {
+  for (const hidden of [false, true]) {
+    const f = fixture({ actionsVisible: false });
+    f.setHidden(hidden);
+    f.expireTimers();
+    await f.flush();
+    assert.equal(f.observers.size, 0);
+    f.setActionsVisible(true);
+    if (hidden) f.setHidden(false);
+    else f.navigate(`/watch?v=${A}`);
+    await f.flush();
+    f.navigate(`/watch?v=${A}`);
+    f.setChips([{ label: "Summarize the video" }]);
+    await f.flush();
+    assert.equal(f.askClicks.length, 1);
+    assert.equal(f.chipClicks.length, 1);
+  }
+});
+
+test("a cancelled actions wait cannot clear the next video's duplicate guard", async () => {
+  const f = fixture({ actionsVisible: false });
+  f.navigate(`/watch?v=${B}`);
+  f.setActionsVisible(true);
+  await f.flush();
+  f.navigate(`/watch?v=${B}`);
+  await f.flush();
+  assert.equal(f.askClicks.length, 1);
 });

@@ -10,7 +10,7 @@
 // @name:pt-BR        Ocultar por padrão o chat ao vivo do YouTube
 // @name:ru           Скрывать чат YouTube по умолчанию
 // @namespace         https://github.com/csjune
-// @version           1.0.6
+// @version           1.0.7
 // @description       Closes the live chat that YouTube opens on its own on videos with live chat. If you open it yourself, it stays open.
 // @description:ko    라이브 채팅이 있는 영상에서 YouTube가 저절로 여는 채팅을 닫습니다. 직접 열면 그대로 둡니다.
 // @description:ja    ライブチャットがある動画で YouTube が自動で開くチャットを閉じます。自分で開いたときはそのままにします。
@@ -165,7 +165,11 @@ async function run() {
   // carries the new video id, the chat still belongs to the previous video.
   const pageReady = () => document.querySelector("ytd-watch-flexy")?.getAttribute("video-id") === videoId;
   if (!(await waitFor(pageReady, PAGE_READY_TIMEOUT_MS, gen))) {
+    if (gen !== generation) return;
     log("watch page not ready");
+    // Allow a late yt-navigate-finish, or wait for visibility again if hidden mid-load.
+    handledVideoId = null;
+    if (document.hidden) run();
     return;
   }
   const readyAt = Date.now();
@@ -224,7 +228,7 @@ async function run() {
 }
 
 // Regions whose controls cannot open the live chat panel.
-const IGNORED_INPUT_SCOPE = "#movie_player, #masthead-container, #owner, #comments, #related";
+const IGNORED_INPUT_SCOPE = "#movie_player, #masthead-container, #owner, #comments, #related, ytd-watch-metadata #actions";
 // Player overlay controls that can reopen live chat (e.g. fullscreen quick-action toggle).
 const ALLOWED_PLAYER_CONTROL = "yt-player-quick-action-buttons";
 // Interactive controls that could plausibly reopen the live chat panel.

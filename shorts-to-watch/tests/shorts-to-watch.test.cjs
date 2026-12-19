@@ -394,3 +394,45 @@ test("ignores non-Shorts paths and malformed ids", () => {
     assert.equal(f.timers.size, 0);
   }
 });
+
+test("Back still skips a converted Short when YouTube updates its page before popstate", () => {
+  const f = fixture({ url: `/watch?v=${A}` });
+  f.emitCurrentEntryChange(`/shorts/${A}`, "traverse");
+  f.emitCurrentEntryChange(`/shorts/${A}`, "replace");
+  f.emitDoc("yt-page-data-updated");
+  f.emitDoc("yt-navigate-finish");
+  f.emitPopState();
+  // A late update on the skipped entry must not restart conversion while Back is pending.
+  f.emitDoc("yt-navigate-finish");
+  f.advance(250);
+  assert.equal(f.historyBackCalls, 1);
+  assert.equal(f.shortsPlayerPaused, 1);
+  assert.equal(f.dispatched.length, 0);
+});
+
+test("a new visit to the same Short within 3 seconds converts once, even after a quick Back", () => {
+  for (const separateEntry of [false, true]) {
+    const f = fixture();
+    f.advance(200);
+    f.emitDoc("yt-navigate-finish", `/watch?v=${A}`);
+    if (separateEntry) f.emitPopState(`/shorts/${A}`);
+    f.emitPopState("/");
+    f.history.pushState(null, "", `/shorts/${A}`);
+    f.advance(200);
+    f.emitDoc("yt-navigate-finish");
+    f.advance(200);
+    assert.equal(f.historyBackCalls, separateEntry ? 1 : 0);
+    assert.equal(f.dispatched.length, 2);
+  }
+});
+
+test("a new timestamp or playlist is not a duplicate of the previous Shorts target", () => {
+  const f = fixture();
+  f.advance(200);
+  f.history.pushState(null, "", `/shorts/${A}?t=42&list=PL123`);
+  f.advance(200);
+  f.history.replaceState(null, "", `/shorts/${A}?start=42s&list=PL123&si=tracking`);
+  f.advance(200);
+  assert.equal(f.dispatched.length, 2);
+  assert.equal(f.dispatched[1].event.detail.endpoint.commandMetadata.webCommandMetadata.url, `/watch?v=${A}&list=PL123&t=42s`);
+});

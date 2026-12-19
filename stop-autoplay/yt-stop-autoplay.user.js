@@ -10,7 +10,7 @@
 // @name:pt-BR        Parar a reprodução automática do YouTube
 // @name:ru           Остановка автовоспроизведения YouTube
 // @namespace         https://github.com/csjune
-// @version           1.0.4
+// @version           1.0.5
 // @description       Prevents automatic playback when opening videos, live streams, or Shorts. Play them yourself when ready.
 // @description:ko    동영상, 라이브, 쇼츠를 열 때 자동 재생을 막습니다. 직접 재생하면 그대로 재생됩니다.
 // @description:ja    動画、ライブ配信、ショートを開いたときの自動再生を停止します。手動で再生できます。
@@ -314,7 +314,7 @@
           const state = mp.getPlayerState?.();
           const playerId = mp.getVideoData?.()?.video_id;
           // Block automatic playVideo() during bootstrap adoption (e.g. background tabs in
-          // unstarted state -1 or renamed preserve-cued flags) until the user interacts.
+          // unstarted state -1 or renamed preserve-cued flags) until the user requests playback.
           if (
             !isShortsPage() &&
             !started &&
@@ -400,16 +400,24 @@
     });
   }
 
-  function onUserInput(event) {
-    if (!event.isTrusted) return;
-    if (
-      event.type === "keydown" &&
-      (event.altKey || event.ctrlKey || event.metaKey ||
-        event.key === "Tab" || event.key === "Shift" || event.key === "Control" ||
-        event.key === "Alt" || event.key === "Meta")
-    ) {
-      return;
+  function isPlaybackInput(event) {
+    const { target, key, code } = event;
+    const player = target.closest?.("#movie_player");
+    const playTarget = player && (target === player || target.closest(
+      "video, .ytp-cued-thumbnail-overlay, .ytp-large-play-button, .ytp-play-button"
+    ));
+    if (event.type !== "keydown") return playTarget && (event.button == null || event.button === 0);
+    if (event.altKey || event.ctrlKey || event.metaKey ||
+        target.closest?.("input, textarea, select, [contenteditable], [role='textbox']")) return false;
+    if (key === " " || code === "Space") {
+      return playTarget || target === document.body || target === document.documentElement;
     }
+    return (key === "Enter" && playTarget) || key === "k" || key === "K" || code === "KeyK" ||
+      key === "MediaPlay" || key === "MediaPlayPause";
+  }
+
+  function onUserInput(event) {
+    if (!event.isTrusted || !isPlaybackInput(event)) return;
     updateVisit();
     userInteracted = true;
   }

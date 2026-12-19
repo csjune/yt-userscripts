@@ -10,7 +10,7 @@
 // @name:pt-BR        Resumo automático do YouTube (multilíngue)
 // @name:ru           Автоматическое краткое содержание YouTube (многоязычное)
 // @namespace         https://github.com/csjune
-// @version           1.0.5
+// @version           1.0.6
 // @description       Opens YouTube's Ask panel and requests a summary when the Ask button is available.
 // @description:ko    질문하기(Ask) 버튼이 있는 영상에서 YouTube Ask 패널을 열고 요약을 요청합니다.
 // @description:ja    Ask ボタンがある動画で YouTube の Ask パネルを開き、要約をリクエストします。
@@ -368,7 +368,11 @@ async function run() {
   const pageReady = () =>
     document.querySelector("ytd-watch-flexy")?.getAttribute("video-id") === videoId && findActionsRow();
   if (!(await waitFor(pageReady, ACTIONS_READY_TIMEOUT_MS, gen))) {
+    if (gen !== generation) return;
     log("actions row not found");
+    // Allow a late yt-navigate-finish, or wait for visibility again if hidden mid-load.
+    handledVideoId = null;
+    if (document.hidden) run();
     return;
   }
   log(pageDataReadable() ? "page data readable" : "page data not readable, using DOM fallbacks");

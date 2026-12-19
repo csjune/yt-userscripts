@@ -10,7 +10,7 @@
 // @name:pt-BR        YouTube Shorts para o player normal
 // @name:ru           Открытие YouTube Shorts в обычном плеере
 // @namespace         https://github.com/csjune
-// @version           1.0.0
+// @version           1.0.1
 // @description       Redirect YouTube Shorts pages into the desktop /watch player via SPA yt-navigate without hitting the server 303 redirect.
 // @description:ko    YouTube 쇼츠(/shorts) 페이지를 서버 리다이렉트 없이 SPA yt-navigate로 데스크톱 /watch 플레이어로 전환합니다.
 // @description:ja    YouTube ショート（/shorts）ページをサーバーリダイレクトなしで SPA の yt-navigate によりデスクトップの /watch プレーヤーへ切り替えます。
@@ -44,9 +44,10 @@
   const DEBOUNCE_MS = 200;
   const DEDUP_MS = 3000;
 
-  let lastConvertedId = '';
+  let lastConvertedUrl = '';
   let lastConvertedAt = 0;
   let lastWatchId = null;
+  let skippingBackId = null;
   let pendingTimer = null;
   let waitingForVisible = false;
 
@@ -66,6 +67,8 @@
   }
 
   function syncLastWatchId() {
+    // YouTube can replace the Shorts entry and fire page updates before popstate.
+    if (lastWatchId && getShortsId() === lastWatchId) return;
     lastWatchId = getWatchId();
   }
 
@@ -148,9 +151,12 @@
     const app = document.querySelector('ytd-app');
     if (!app) return false;
 
-    pauseShortsPlayers();
+    const endpoint = buildWatchEndpoint(vid);
+    const url = endpoint.commandMetadata.webCommandMetadata.url;
+    if (url === lastConvertedUrl && Date.now() - lastConvertedAt < DEDUP_MS) return false;
 
-    lastConvertedId = vid;
+    pauseShortsPlayers();
+    lastConvertedUrl = url;
     lastConvertedAt = Date.now();
     lastWatchId = vid;
 
@@ -158,9 +164,7 @@
       new CustomEvent('yt-navigate', {
         bubbles: true,
         composed: true,
-        detail: {
-          endpoint: buildWatchEndpoint(vid),
-        },
+        detail: { endpoint },
       })
     );
     return true;
@@ -182,10 +186,6 @@
       return;
     }
 
-    if (vid === lastConvertedId && Date.now() - lastConvertedAt < DEDUP_MS) {
-      return;
-    }
-
     if (!isAppReady()) {
       if (attempt < MAX_ATTEMPTS) {
         pendingTimer = setTimeout(() => tryConvert(attempt + 1), RETRY_MS);
@@ -198,7 +198,11 @@
 
   function scheduleConvert() {
     clearPending();
-    if (!getShortsId() && !isSeedlessShorts()) {
+    const vid = getShortsId();
+    if (vid && vid === skippingBackId) return; // Ignore late page updates until Back completes.
+    skippingBackId = null;
+    if (!vid) lastConvertedUrl = ''; // Deduplicate only within one Shorts visit.
+    if (!vid && !isSeedlessShorts()) {
       waitingForVisible = false;
       return;
     }
@@ -222,6 +226,7 @@
     if (vid && lastWatchId === vid) {
       pauseShortsPlayers();
       lastWatchId = null;
+      skippingBackId = vid;
       waitingForVisible = false;
       try {
         history.back();

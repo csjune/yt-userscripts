@@ -139,6 +139,7 @@ function fixture({ url = `/watch?v=${A}`, initial, data, frozenConfig = false, n
       return "played";
     }
     const element = {
+      closest: selector => selector === "#movie_player" ? element : null,
       getPlayerState: () => currentState,
       getVideoData: () => (currentId === null ? {} : { video_id: currentId }),
     };
@@ -943,7 +944,7 @@ test("allows watch playVideo after trusted click or playback key, while ignoring
   // Even after interaction, a hidden tab still blocks unstarted/cued playVideo if not yet started.
   const hiddenCase = fixture({ url: `/watch?v=${A}`, hidden: true });
   const hmp = hiddenCase.mountWatchPlayer({ id: A, state: 5 });
-  hiddenCase.emit("click", {}, { isTrusted: true });
+  hiddenCase.emit("click", hmp.element, { isTrusted: true, button: 0 });
   assert.equal(hmp.element.playVideo(), undefined);
   assert.equal(hmp.playCalls.length, 0);
 });
@@ -951,7 +952,7 @@ test("allows watch playVideo after trusted click or playback key, while ignoring
 test("resets userInteracted on navigation and allows playVideo when paused, mismatched, or on Shorts", () => {
   const f = fixture({ url: `/watch?v=${A}` });
   const mp = f.mountWatchPlayer({ id: A, state: 5 });
-  f.emit("pointerdown", {}, { isTrusted: true });
+  f.emit("pointerdown", mp.element, { isTrusted: true, button: 0 });
   assert.equal(mp.element.playVideo(), "played");
   assert.equal(mp.playCalls.length, 1);
 
@@ -994,4 +995,46 @@ test("handles locked playVideo without throwing and avoids stacking playVideo wr
   mp.mutate();
   f.emit("DOMContentLoaded");
   assert.equal(mp.element.playVideo, wrapped);
+});
+
+test("unrelated trusted input cannot authorize a later automatic playVideo", () => {
+  for (const state of [-1, 5]) {
+    const f = fixture();
+    const mp = f.mountWatchPlayer({ state });
+    const input = { closest: selector => selector.includes("input") ? input : null };
+    const settings = { closest: selector => selector === "#movie_player" ? mp.element : null };
+    for (const [type, target, details] of [
+      ["keydown", f.ctx.document.body, { key: "Escape" }],
+      ["keydown", input, { key: "x" }],
+      ["keydown", input, { key: "k", code: "KeyK" }],
+      ["keydown", input, { key: " ", code: "Space" }],
+      ["keydown", f.ctx.document.body, { key: "k", ctrlKey: true }],
+      ["click", f.ctx.document.body, { button: 0 }],
+      ["pointerdown", mp.element, { button: 2 }],
+      ["click", settings, { button: 0 }],
+    ]) {
+      f.emit(type, target, { isTrusted: true, ...details });
+      assert.equal(mp.element.playVideo(), undefined);
+    }
+    assert.equal(mp.playCalls.length, 0);
+  }
+});
+
+test("player surface, play controls and playback keys still authorize playVideo", () => {
+  for (const [type, selector, details] of [
+    ["click", ".ytp-play-button", { button: 0 }],
+    ["touchstart", ".ytp-large-play-button", {}],
+    ["mousedown", "video", { button: 0 }],
+    ["keydown", ".ytp-play-button", { key: "Enter" }],
+    ["keydown", null, { key: " ", code: "Space" }],
+    ["keydown", null, { key: "MediaPlayPause" }],
+  ]) {
+    const f = fixture();
+    const mp = f.mountWatchPlayer();
+    const target = selector ? {
+      closest: s => s === "#movie_player" ? mp.element : s.split(", ").includes(selector) ? target : null,
+    } : f.ctx.document.body;
+    f.emit(type, target, { isTrusted: true, ...details });
+    assert.equal(mp.element.playVideo(), "played");
+  }
 });
